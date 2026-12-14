@@ -391,3 +391,5 @@ release/scloud-occurrence-report.md
 
 # FTK manager agent status
 .claude/ftk-status*.md
+whatif.txt
+params/*.json
