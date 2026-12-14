@@ -27,8 +27,8 @@ param privateDnsZoneResourceGroupId = '/subscriptions/38e352cb-70b6-4b60-87d2-55
 // The VNet, subnets and NSGs are built and owned by networking (landingzone-live). Do not let the template touch them.
 param useExistingVirtualNetwork = true
 
-// Fabric Eventhouse (no Azure Data Explorer cluster). Paste the KQL query URI from the Eventhouse.
-param fabricQueryUri = 'https://trd-aabuug6s36ysz26zyk.z2.kusto.fabric.microsoft.com'
+// Fabric Eventhouse finopshub-wus3-1 in workspace "FinOps Hubs (Sand)" on capacity finopshubsfabric. Databases Hub and Ingestion are created manually.
+param fabricQueryUri = 'https://trd-6x6q9826z29mhxh8jq.z2.kusto.fabric.microsoft.com'
 param fabricCapacityUnits = 2
 
 // Exports are created manually in Cost Management (SRE-7435); managed exports need Cost Management Contributor on every scope.
