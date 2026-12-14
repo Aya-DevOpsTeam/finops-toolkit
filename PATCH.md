@@ -1,7 +1,7 @@
 # Aya fork of microsoft/finops-toolkit — network naming patch
 
 Base: `microsoft/finops-toolkit` tag `v15` (commit `4190b4c`).
-Branch: `aya/network-naming`. One commit; patch file `0001-Parameterize-VNet-subnet-names-and-allow-bring-your-.patch`.
+Branch: `aya/network-naming`. Two commits: `aya-network-naming.patch` (names + NSG) and `aya-central-dns-zones.patch` (central DNS zones).
 
 ## What it changes
 
@@ -15,6 +15,11 @@ Six new optional parameters on `main.bicep` (and `modules/hub.bicep`). All defau
 | `dataExplorerSubnetName` | `dataExplorer-subnet` | `dataexplorer-wus3-snet-1` |
 | `networkSecurityGroupId` | (template deploys `<vnet>-nsg`) | `.../pe-script-wus3-nsg-1` |
 | `dataExplorerNetworkSecurityGroupId` | same as above | `.../dataexplorer-wus3-nsg-1` |
+| `privateDnsZoneResourceGroupId` | (template creates zones in the hub RG) | `/subscriptions/38e352cb-.../resourceGroups/wusayainfrahub` |
+
+### Central DNS zones (second patch)
+
+Aya's Azure Policy only allows a private endpoint's DNS zone group to reference zones in approved resource groups, so the stock per-RG zones are rejected at what-if. With `privateDnsZoneResourceGroupId` set, the template: builds every zone ID under that resource group (`hub.routing.dnsZones.*`, now including `keyVault`), sets `hub.routing.externalDnsZones = true`, skips creating the six zones and their VNet links, and points the blob/dfs/file/vaultcore PE zone groups at the central zones. Prerequisites outside the template: the hub VNet linked to those zones (networking), and the deploying identity holding Private DNS Zone Contributor on them (so the PE can write its A record). Files: `fx/hub-types.bicep`, `Core/infrastructure.bicep`, `fx/hub-app.bicep`, `Analytics/app.bicep`, `hub.bicep`, `main.bicep`.
 
 Note the upstream VNet default: `hub-types.bicep` line 277 builds it as `${safeStorageName(name)}-vnet-${location}`, not `<HubName>-vNet` as the Learn doc says. The doc is stale.
 
@@ -30,7 +35,7 @@ No other module hardcodes subnet names (checked with grep across `src/templates/
 
 - The template still PUTs the whole `Microsoft.Network/virtualNetworks` resource with all three subnets inline on every deploy. With the pre-created VNet it will set `serviceEndpoints: [Microsoft.Storage]` on the PE and script subnets and `defaultOutboundAccess: true` (vnet mode). Terraform will see that as drift; the vnetspoke module needs `ignore_changes` on subnets for this VNet, or treat Terraform as create-only for it.
 - The template's own NSG (when deployed) allows all `VirtualNetwork` inbound; Sameer's allows TCP 443/445 from any. Private endpoints and the script container only need 443/445, so his NSG should be sufficient, but the POC run is where that gets proven.
-- v15 creates **six** private DNS zones, not four: `privatelink.blob|dfs|file|queue|table.core.windows.net` and `privatelink.vaultcore.azure.net`. Queue/table are for ADX and are created regardless; vaultcore is for the Key Vault the hub deploys. There is **no** Data Factory private endpoint or `privatelink.datafactory.azure.net` zone in v15 (the POC's ADF PE came from an older version). Tell Sameer the zone list changed.
+- Without `privateDnsZoneResourceGroupId`, v15 creates **six** private DNS zones, not four: `privatelink.blob|dfs|file|queue|table.core.windows.net` and `privatelink.vaultcore.azure.net`. Queue/table are for ADX and are created regardless; vaultcore is for the Key Vault the hub deploys. There is **no** Data Factory private endpoint or `privatelink.datafactory.azure.net` zone in v15 (the POC's ADF PE came from an older version). Tell Sameer the zone list changed.
 - `dataExplorer-subnet` carries no delegation in v15 (Copilot was right); it hosts the ADX private endpoint when ADX is used.
 
 ## Build

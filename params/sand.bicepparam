@@ -20,6 +20,10 @@ param dataExplorerSubnetName = 'dataexplorer-wus3-snet-1'
 param networkSecurityGroupId = '/subscriptions/13416b30-595b-4863-a7d3-1a2fb2bd6514/resourceGroups/finopshub-wus3-rg-1/providers/Microsoft.Network/networkSecurityGroups/pe-script-wus3-nsg-1'
 param dataExplorerNetworkSecurityGroupId = '/subscriptions/13416b30-595b-4863-a7d3-1a2fb2bd6514/resourceGroups/finopshub-wus3-rg-1/providers/Microsoft.Network/networkSecurityGroups/dataexplorer-wus3-nsg-1'
 
+// Central privatelink DNS zones (Azure Policy requires PE zone groups to use these). Lives in the "Microsoft Azure Enterprise" subscription.
+// Prereqs: finopshub-wus3-vnet-1 linked to the blob/dfs/file/vaultcore zones there; deployer has Private DNS Zone Contributor on them.
+param privateDnsZoneResourceGroupId = '/subscriptions/38e352cb-70b6-4b60-87d2-557f4f7829f7/resourceGroups/wusayainfrahub'
+
 // Fabric Eventhouse (no Azure Data Explorer cluster). Paste the KQL query URI from the Eventhouse.
 param fabricQueryUri = 'https://trd-aabuug6s36ysz26zyk.z2.kusto.fabric.microsoft.com'
 param fabricCapacityUnits = 2
