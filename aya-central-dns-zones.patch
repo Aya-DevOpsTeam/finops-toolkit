@@ -1,0 +1,370 @@
+From 71c50dce069f3a481e36c30324ff7fced2c6142e Mon Sep 17 00:00:00 2001
+From: Brandon LeBlanc <brandon@aya.local>
+Date: Mon, 14 Dec 2026 22:07:27 +0000
+Subject: [PATCH] Support central private DNS zones via
+ privateDnsZoneResourceGroupId
+
+---
+ src/templates/finops-hub/main.bicep           |  4 +++
+ .../Microsoft.FinOpsHubs/Analytics/app.bicep  | 27 +++--------------
+ .../Core/infrastructure.bicep                 | 22 +++++++++-----
+ .../finops-hub/modules/fx/hub-app.bicep       | 26 +++++++---------
+ .../finops-hub/modules/fx/hub-types.bicep     | 30 ++++++++++++++-----
+ src/templates/finops-hub/modules/hub.bicep    |  6 +++-
+ 6 files changed, 60 insertions(+), 55 deletions(-)
+
+diff --git a/src/templates/finops-hub/main.bicep b/src/templates/finops-hub/main.bicep
+index 3840888..33f0828 100644
+--- a/src/templates/finops-hub/main.bicep
++++ b/src/templates/finops-hub/main.bicep
+@@ -184,6 +184,9 @@ param networkSecurityGroupId string = ''
+ @description('Optional. Resource ID of an existing NSG to associate with the Data Explorer subnet. Defaults to networkSecurityGroupId.')
+ param dataExplorerNetworkSecurityGroupId string = ''
+ 
++@description('Optional. Resource ID of the resource group that holds central privatelink DNS zones (blob, dfs, file, queue, table, vaultcore). When set, the template uses those zones for private endpoint DNS and does not create or link zones of its own. The hub virtual network must already be linked to them.')
++param privateDnsZoneResourceGroupId string = ''
++
+ 
+ //==============================================================================
+ // Resources
+@@ -225,6 +228,7 @@ module hub 'modules/hub.bicep' = {
+     dataExplorerSubnetName: dataExplorerSubnetName
+     networkSecurityGroupId: networkSecurityGroupId
+     dataExplorerNetworkSecurityGroupId: dataExplorerNetworkSecurityGroupId
++    privateDnsZoneResourceGroupId: privateDnsZoneResourceGroupId
+   }
+ }
+ 
+diff --git a/src/templates/finops-hub/modules/Microsoft.FinOpsHubs/Analytics/app.bicep b/src/templates/finops-hub/modules/Microsoft.FinOpsHubs/Analytics/app.bicep
+index 2ff7ae0..fddf9db 100644
+--- a/src/templates/finops-hub/modules/Microsoft.FinOpsHubs/Analytics/app.bicep
++++ b/src/templates/finops-hub/modules/Microsoft.FinOpsHubs/Analytics/app.bicep
+@@ -256,26 +256,7 @@ resource dataFactory 'Microsoft.DataFactory/factories@2018-06-01' existing = {
+   ]
+ }
+ 
+-resource blobPrivateDnsZone 'Microsoft.Network/privateDnsZones@2024-06-01' existing = {
+-  name: 'privatelink.blob.${environment().suffixes.storage}'
+-  dependsOn: [
+-    appRegistration
+-  ]
+-}
+-
+-resource queuePrivateDnsZone 'Microsoft.Network/privateDnsZones@2024-06-01' existing = {
+-  name: 'privatelink.queue.${environment().suffixes.storage}'
+-  dependsOn: [
+-    appRegistration
+-  ]
+-}
+-
+-resource tablePrivateDnsZone 'Microsoft.Network/privateDnsZones@2024-06-01' existing = {
+-  name: 'privatelink.table.${environment().suffixes.storage}'
+-  dependsOn: [
+-    appRegistration
+-  ]
+-}
++// Aya fork: storage DNS zone IDs come from app.hub.routing.dnsZones so they can point at central zones.
+ 
+ resource storage 'Microsoft.Storage/storageAccounts@2022-09-01' existing = {
+   name: app.storage
+@@ -520,19 +501,19 @@ resource dataExplorerPrivateDnsZoneGroup 'Microsoft.Network/privateEndpoints/pri
+       {
+         name: 'privatelink-blob-core-windows-net'
+         properties: {
+-          privateDnsZoneId: blobPrivateDnsZone.id
++          privateDnsZoneId: app.hub.routing.dnsZones.blob.id
+         }
+       }
+       {
+         name: 'privatelink-table-core-windows-net'
+         properties: {
+-          privateDnsZoneId: tablePrivateDnsZone.id
++          privateDnsZoneId: app.hub.routing.dnsZones.table.id
+         }
+       }
+       {
+         name: 'privatelink-queue-core-windows-net'
+         properties: {
+-          privateDnsZoneId: queuePrivateDnsZone.id
++          privateDnsZoneId: app.hub.routing.dnsZones.queue.id
+         }
+       }
+     ]
+diff --git a/src/templates/finops-hub/modules/Microsoft.FinOpsHubs/Core/infrastructure.bicep b/src/templates/finops-hub/modules/Microsoft.FinOpsHubs/Core/infrastructure.bicep
+index b804e86..b857c87 100644
+--- a/src/templates/finops-hub/modules/Microsoft.FinOpsHubs/Core/infrastructure.bicep
++++ b/src/templates/finops-hub/modules/Microsoft.FinOpsHubs/Core/infrastructure.bicep
+@@ -31,6 +31,9 @@ var deployNsg = hub.options.privateRouting && empty(hub.routing.networkSecurityG
+ var defaultNsgId = deployNsg ? resourceId('Microsoft.Network/networkSecurityGroups', nsgName) : hub.routing.networkSecurityGroups.shared
+ var dataExplorerNsgId = empty(hub.routing.networkSecurityGroups.dataExplorer) ? defaultNsgId : hub.routing.networkSecurityGroups.dataExplorer
+ 
++// Aya fork: central DNS zones. When a zone resource group is supplied the template neither creates nor links zones.
++var createDnsZones = hub.options.privateRouting && !hub.routing.externalDnsZones
++
+ // Azure Policy requires private mode subnets to set defaultOutboundAccess to false explicitly.
+ var subnets = !hub.options.privateRouting ? [] : [
+   {
+@@ -251,7 +254,7 @@ resource natGateway 'Microsoft.Network/natGateways@2023-11-01' = if (hub.options
+ //------------------------------------------------------------------------------
+ 
+ // Required for the Azure portal and Storage Explorer
+-resource blobPrivateDnsZone 'Microsoft.Network/privateDnsZones@2024-06-01' = if (hub.options.privateRouting) {
++resource blobPrivateDnsZone 'Microsoft.Network/privateDnsZones@2024-06-01' = if (createDnsZones) {
+   name: string(hub.routing.dnsZones.blob.name)
+   dependsOn: [
+     vNet
+@@ -274,7 +277,7 @@ resource blobPrivateDnsZone 'Microsoft.Network/privateDnsZones@2024-06-01' = if
+ }
+ 
+ // Required for Power BI
+-resource dfsPrivateDnsZone 'Microsoft.Network/privateDnsZones@2024-06-01' = if (hub.options.privateRouting) {
++resource dfsPrivateDnsZone 'Microsoft.Network/privateDnsZones@2024-06-01' = if (createDnsZones) {
+   name: string(hub.routing.dnsZones.dfs.name)
+   dependsOn: [
+     vNet
+@@ -297,7 +300,7 @@ resource dfsPrivateDnsZone 'Microsoft.Network/privateDnsZones@2024-06-01' = if (
+ }
+ 
+ // Required for deployment scripts
+-resource filePrivateDnsZone 'Microsoft.Network/privateDnsZones@2024-06-01' = if (hub.options.privateRouting) {
++resource filePrivateDnsZone 'Microsoft.Network/privateDnsZones@2024-06-01' = if (createDnsZones) {
+   name: string(hub.routing.dnsZones.file.name)
+   dependsOn: [
+     vNet
+@@ -320,7 +323,7 @@ resource filePrivateDnsZone 'Microsoft.Network/privateDnsZones@2024-06-01' = if
+ }
+ 
+ // Required for Azure Data Explorer
+-resource queuePrivateDnsZone 'Microsoft.Network/privateDnsZones@2024-06-01' = if (hub.options.privateRouting) {
++resource queuePrivateDnsZone 'Microsoft.Network/privateDnsZones@2024-06-01' = if (createDnsZones) {
+   name: string(hub.routing.dnsZones.queue.name)
+   dependsOn: [
+     vNet
+@@ -343,7 +346,7 @@ resource queuePrivateDnsZone 'Microsoft.Network/privateDnsZones@2024-06-01' = if
+ }
+ 
+ // Required for Azure Data Explorer
+-resource tablePrivateDnsZone 'Microsoft.Network/privateDnsZones@2024-06-01' = if (hub.options.privateRouting) {
++resource tablePrivateDnsZone 'Microsoft.Network/privateDnsZones@2024-06-01' = if (createDnsZones) {
+   name: string(hub.routing.dnsZones.table.name)
+   dependsOn: [
+     vNet
+@@ -396,7 +399,10 @@ resource scriptStorageAccount 'Microsoft.Storage/storageAccounts@2022-09-01' = i
+ 
+ resource scriptEndpoint 'Microsoft.Network/privateEndpoints@2023-11-01' = if (hub.options.privateRouting) {
+   name: '${scriptStorageAccount.name}-file-ep'
+-  dependsOn: [
++  dependsOn: createDnsZones ? [
++    vNet::scriptSubnet
++    filePrivateDnsZone
++  ] : [
+     vNet::scriptSubnet
+   ]
+   location: hub.location
+@@ -421,9 +427,9 @@ resource scriptEndpoint 'Microsoft.Network/privateEndpoints@2023-11-01' = if (hu
+     properties: {
+       privateDnsZoneConfigs: [
+         {
+-          name: filePrivateDnsZone.name
++          name: hub.routing.dnsZones.file.name
+           properties: {
+-            privateDnsZoneId: filePrivateDnsZone.id
++            privateDnsZoneId: hub.routing.dnsZones.file.id
+           }
+         }
+       ]
+diff --git a/src/templates/finops-hub/modules/fx/hub-app.bicep b/src/templates/finops-hub/modules/fx/hub-app.bicep
+index b176c05..28c4f10 100644
+--- a/src/templates/finops-hub/modules/fx/hub-app.bicep
++++ b/src/templates/finops-hub/modules/fx/hub-app.bicep
+@@ -388,10 +388,7 @@ resource storageAccount 'Microsoft.Storage/storageAccounts@2022-09-01' = if (use
+   }
+ }
+ 
+-resource blobPrivateDnsZone 'Microsoft.Network/privateDnsZones@2024-06-01' existing = if (usesStorage && app.hub.options.privateRouting) {
+-  name: 'privatelink.blob.${environment().suffixes.storage}'  // cSpell:ignore privatelink
+-}
+-
++// Aya fork: DNS zone IDs come from app.hub.routing.dnsZones so they can point at central zones.
+ resource blobEndpoint 'Microsoft.Network/privateEndpoints@2023-11-01' = if (usesStorage && app.hub.options.privateRouting) {
+   name: '${storageAccount.name}-blob-ep'
+   location: app.hub.location
+@@ -417,9 +414,9 @@ resource blobEndpoint 'Microsoft.Network/privateEndpoints@2023-11-01' = if (uses
+     properties: {
+       privateDnsZoneConfigs: [
+         {
+-          name: blobPrivateDnsZone.name
++          name: app.hub.routing.dnsZones.blob.name
+           properties: {
+-            privateDnsZoneId: blobPrivateDnsZone.id
++            privateDnsZoneId: app.hub.routing.dnsZones.blob.id
+           }
+         }
+       ]
+@@ -427,10 +424,6 @@ resource blobEndpoint 'Microsoft.Network/privateEndpoints@2023-11-01' = if (uses
+   }
+ }
+ 
+-resource dfsPrivateDnsZone 'Microsoft.Network/privateDnsZones@2024-06-01' existing = if (usesStorage && app.hub.options.privateRouting) {
+-  name: 'privatelink.dfs.${environment().suffixes.storage}'  // cSpell:ignore privatelink
+-}
+-
+ resource dfsEndpoint 'Microsoft.Network/privateEndpoints@2023-11-01' = if (usesStorage && app.hub.options.privateRouting) {
+   name: '${storageAccount.name}-dfs-ep'
+   location: app.hub.location
+@@ -456,9 +449,9 @@ resource dfsEndpoint 'Microsoft.Network/privateEndpoints@2023-11-01' = if (usesS
+     properties: {
+       privateDnsZoneConfigs: [
+         {
+-          name: dfsPrivateDnsZone.name
++          name: app.hub.routing.dnsZones.dfs.name
+           properties: {
+-            privateDnsZoneId: dfsPrivateDnsZone.id
++            privateDnsZoneId: app.hub.routing.dnsZones.dfs.id
+           }
+         }
+       ]
+@@ -497,8 +490,8 @@ resource keyVault 'Microsoft.KeyVault/vaults@2023-02-01' = if (usesKeyVault) {
+   }
+ }
+ 
+-resource keyVaultPrivateDnsZone 'Microsoft.Network/privateDnsZones@2024-06-01' = if (usesKeyVault && app.hub.options.privateRouting) {
+-  name: 'privatelink${replace(environment().suffixes.keyvaultDns, 'vault', 'vaultcore')}'  // cSpell:ignore privatelink, vaultcore
++resource keyVaultPrivateDnsZone 'Microsoft.Network/privateDnsZones@2024-06-01' = if (usesKeyVault && app.hub.options.privateRouting && !app.hub.routing.externalDnsZones) {
++  name: app.hub.routing.dnsZones.keyVault.name  // cSpell:ignore privatelink, vaultcore
+   location: 'global'
+   tags: getAppPublisherTags(app, 'Microsoft.Network/privateDnsZones')
+   properties: {}
+@@ -518,6 +511,7 @@ resource keyVaultPrivateDnsZone 'Microsoft.Network/privateDnsZones@2024-06-01' =
+ 
+ resource keyVaultEndpoint 'Microsoft.Network/privateEndpoints@2023-11-01' = if (usesKeyVault && app.hub.options.privateRouting) {
+   name: '${keyVault.name}-ep'
++  dependsOn: app.hub.routing.externalDnsZones ? [] : [keyVaultPrivateDnsZone]
+   location: app.hub.location
+   tags: getAppPublisherTags(app, 'Microsoft.Network/privateEndpoints')
+   properties: {
+@@ -541,9 +535,9 @@ resource keyVaultEndpoint 'Microsoft.Network/privateEndpoints@2023-11-01' = if (
+     properties: {
+       privateDnsZoneConfigs: [
+         {
+-          name: keyVaultPrivateDnsZone.name
++          name: app.hub.routing.dnsZones.keyVault.name
+           properties: {
+-            privateDnsZoneId: keyVaultPrivateDnsZone.id
++            privateDnsZoneId: app.hub.routing.dnsZones.keyVault.id
+           }
+         }
+       ]
+diff --git a/src/templates/finops-hub/modules/fx/hub-types.bicep b/src/templates/finops-hub/modules/fx/hub-types.bicep
+index 54e7ab0..4aea3ef 100644
+--- a/src/templates/finops-hub/modules/fx/hub-types.bicep
++++ b/src/templates/finops-hub/modules/fx/hub-types.bicep
+@@ -31,7 +31,9 @@ type IdNameObject = { id: string, name: string }
+     file: 'Resource ID and name for the file storage DNS zone.'
+     queue: 'Resource ID and name for the queue storage DNS zone.'
+     table: 'Resource ID and name for the table storage DNS zone.'
++    keyVault: 'Resource ID and name for the Key Vault DNS zone.'
+   }
++  externalDnsZones: 'Indicates the DNS zones are pre-existing in a central resource group; the template does not create or link them.'
+   subnets: {
+     dataExplorer: 'Resource ID of the subnet for the Data Explorer instance.'
+     dataFactory: 'Resource ID of the subnet for Data Factory instances.'
+@@ -59,7 +61,9 @@ type HubRoutingProperties = {
+     file: IdNameObject
+     queue: IdNameObject
+     table: IdNameObject
++    keyVault: IdNameObject
+   }
++  externalDnsZones: bool
+   subnets: {
+     dataExplorer: string
+     dataFactory: string
+@@ -196,7 +200,13 @@ func idName(name string, resourceType string) IdNameObject => {
+ }
+ 
+ // cSpell:ignore privatelink
+-func dnsZoneIdName(type string) IdNameObject => idName('privatelink.${type}.${environment().suffixes.storage}', 'Microsoft.Network/privateDnsZones')
++// Aya fork: when a central DNS zone resource group is supplied, zone IDs point there instead of the hub resource group.
++func privateDnsZoneIdName(zoneName string, zoneScope string) IdNameObject => {
++  id: empty(zoneScope) ? resourceId('Microsoft.Network/privateDnsZones', zoneName) : '${zoneScope}/providers/Microsoft.Network/privateDnsZones/${zoneName}'
++  name: zoneName
++}
++func dnsZoneIdName(type string, zoneScope string) IdNameObject => privateDnsZoneIdName('privatelink.${type}.${environment().suffixes.storage}', zoneScope)
++func keyVaultDnsZoneIdName(zoneScope string) IdNameObject => privateDnsZoneIdName('privatelink${replace(environment().suffixes.keyvaultDns, 'vault', 'vaultcore')}', zoneScope)  // cSpell:ignore vaultcore
+ 
+ //------------------------------------------------------------------------------
+ // Hub config
+@@ -224,6 +234,7 @@ func newHubInternal(
+   dataExplorerSubnetName string,
+   networkSecurityGroupId string,
+   dataExplorerNetworkSecurityGroupId string,
++  privateDnsZoneResourceGroupId string,
+ ) HubProperties => {
+   id: id
+   name: name
+@@ -251,12 +262,15 @@ func newHubInternal(
+     networkName: enablePublicAccess ? '' : networkName
+     scriptStorage: enablePublicAccess ? '' : '${take(safeStorageName(name), 16 - length(suffix))}script${suffix}'
+     dnsZones: {
+-      blob:  enablePublicAccess ? { id:'', name:'' } : dnsZoneIdName('blob')
+-      dfs:   enablePublicAccess ? { id:'', name:'' } : dnsZoneIdName('dfs')
+-      file:  enablePublicAccess ? { id:'', name:'' } : dnsZoneIdName('file')
+-      queue: enablePublicAccess ? { id:'', name:'' } : dnsZoneIdName('queue')
+-      table: enablePublicAccess ? { id:'', name:'' } : dnsZoneIdName('table')
++      blob:     enablePublicAccess ? { id:'', name:'' } : dnsZoneIdName('blob', privateDnsZoneResourceGroupId)
++      dfs:      enablePublicAccess ? { id:'', name:'' } : dnsZoneIdName('dfs', privateDnsZoneResourceGroupId)
++      file:     enablePublicAccess ? { id:'', name:'' } : dnsZoneIdName('file', privateDnsZoneResourceGroupId)
++      queue:    enablePublicAccess ? { id:'', name:'' } : dnsZoneIdName('queue', privateDnsZoneResourceGroupId)
++      table:    enablePublicAccess ? { id:'', name:'' } : dnsZoneIdName('table', privateDnsZoneResourceGroupId)
++      keyVault: enablePublicAccess ? { id:'', name:'' } : keyVaultDnsZoneIdName(privateDnsZoneResourceGroupId)
+     }
++    // Aya fork: true when zones live in a central resource group and the template must not create or link them
++    externalDnsZones: !enablePublicAccess && !empty(privateDnsZoneResourceGroupId)
+     subnets: {
+       dataExplorer: enablePublicAccess ? '' : resourceId('Microsoft.Network/virtualNetworks/subnets', networkName, dataExplorerSubnetName)!
+       dataFactory:  enablePublicAccess ? '' : resourceId('Microsoft.Network/virtualNetworks/subnets', networkName, privateEndpointSubnetName)!
+@@ -300,6 +314,7 @@ func newHub(
+   dataExplorerSubnetName string,
+   networkSecurityGroupId string,
+   dataExplorerNetworkSecurityGroupId string,
++  privateDnsZoneResourceGroupId string,
+ ) HubProperties => newHubInternal(
+   '${resourceGroup().id}/providers/Microsoft.Cloud/hubs/${name}',  // id
+   name,
+@@ -321,7 +336,8 @@ func newHub(
+   empty(scriptSubnetName) ? 'script-subnet' : scriptSubnetName,
+   empty(dataExplorerSubnetName) ? 'dataExplorer-subnet' : dataExplorerSubnetName,
+   networkSecurityGroupId,
+-  dataExplorerNetworkSecurityGroupId
++  dataExplorerNetworkSecurityGroupId,
++  privateDnsZoneResourceGroupId
+ )
+ 
+ //------------------------------------------------------------------------------
+diff --git a/src/templates/finops-hub/modules/hub.bicep b/src/templates/finops-hub/modules/hub.bicep
+index f3d2876..96acafd 100644
+--- a/src/templates/finops-hub/modules/hub.bicep
++++ b/src/templates/finops-hub/modules/hub.bicep
+@@ -195,6 +195,9 @@ param networkSecurityGroupId string = ''
+ @description('Optional. Resource ID of an existing NSG for the Data Explorer subnet. Defaults to networkSecurityGroupId.')
+ param dataExplorerNetworkSecurityGroupId string = ''
+ 
++@description('Optional. Resource ID of the resource group that holds central privatelink DNS zones (blob, dfs, file, queue, table, vaultcore). When set, the template uses those zones for private endpoint DNS and does not create or link zones of its own. The hub virtual network must already be linked to them.')
++param privateDnsZoneResourceGroupId string = ''
++
+ @description('Optional. Enable telemetry to track anonymous module usage trends, monitor for bugs, and improve future releases.')
+ param enableDefaultTelemetry bool = true
+ 
+@@ -224,7 +227,8 @@ var hub = newHub(
+   scriptSubnetName,
+   dataExplorerSubnetName,
+   networkSecurityGroupId,
+-  dataExplorerNetworkSecurityGroupId
++  dataExplorerNetworkSecurityGroupId,
++  privateDnsZoneResourceGroupId
+ )
+ 
+ var useFabric = !empty(fabricQueryUri)
+-- 
+2.43.0
+

@@ -1,7 +1,7 @@
 # Aya fork of microsoft/finops-toolkit — network naming patch
 
 Base: `microsoft/finops-toolkit` tag `v15` (commit `4190b4c`).
-Branch: `aya/network-naming`. Two commits: `aya-network-naming.patch` (names + NSG) and `aya-central-dns-zones.patch` (central DNS zones).
+Branch: `aya/network-naming`. Three commits: `aya-network-naming.patch` (names + NSG), `aya-central-dns-zones.patch` (central DNS zones), `aya-existing-vnet.patch` (adopt VNet read-only).
 
 ## What it changes
 
@@ -16,6 +16,11 @@ Six new optional parameters on `main.bicep` (and `modules/hub.bicep`). All defau
 | `networkSecurityGroupId` | (template deploys `<vnet>-nsg`) | `.../pe-script-wus3-nsg-1` |
 | `dataExplorerNetworkSecurityGroupId` | same as above | `.../dataexplorer-wus3-nsg-1` |
 | `privateDnsZoneResourceGroupId` | (template creates zones in the hub RG) | `/subscriptions/38e352cb-.../resourceGroups/wusayainfrahub` |
+| `useExistingVirtualNetwork` | `false` (template PUTs the VNet every deploy) | `true` |
+
+### Adopt the VNet read-only (third patch)
+
+The first what-if against Sand showed the stock VNet PUT would strip networking's Terraform tags, rename the script-subnet delegation, add a storage service endpoint and flip `privateEndpointNetworkPolicies`, all of which Terraform would then fight. With `useExistingVirtualNetwork = true` the template deploys no VNet, NSG, or NAT Gateway resources at all; it only references the subnets by ID. The pre-built VNet must therefore already have: the three subnets with the configured names and CIDRs, `Microsoft.ContainerInstance/containerGroups` delegation on the script subnet, NSGs allowing TCP 443/445 inbound on the PE and script subnets, and (when central DNS zones are used) links to those zones. Service endpoints are not required. Files: `fx/hub-types.bicep`, `Core/infrastructure.bicep`, `hub.bicep`, `main.bicep`.
 
 ### Central DNS zones (second patch)
 
@@ -33,7 +38,7 @@ No other module hardcodes subnet names (checked with grep across `src/templates/
 
 ## Behaviour to know about
 
-- The template still PUTs the whole `Microsoft.Network/virtualNetworks` resource with all three subnets inline on every deploy. With the pre-created VNet it will set `serviceEndpoints: [Microsoft.Storage]` on the PE and script subnets and `defaultOutboundAccess: true` (vnet mode). Terraform will see that as drift; the vnetspoke module needs `ignore_changes` on subnets for this VNet, or treat Terraform as create-only for it.
+- Without `useExistingVirtualNetwork`, the template PUTs the whole `Microsoft.Network/virtualNetworks` resource with all three subnets inline on every deploy. With the pre-created VNet it will set `serviceEndpoints: [Microsoft.Storage]` on the PE and script subnets and `defaultOutboundAccess: true` (vnet mode). Terraform will see that as drift; the vnetspoke module needs `ignore_changes` on subnets for this VNet, or treat Terraform as create-only for it.
 - The template's own NSG (when deployed) allows all `VirtualNetwork` inbound; Sameer's allows TCP 443/445 from any. Private endpoints and the script container only need 443/445, so his NSG should be sufficient, but the POC run is where that gets proven.
 - Without `privateDnsZoneResourceGroupId`, v15 creates **six** private DNS zones, not four: `privatelink.blob|dfs|file|queue|table.core.windows.net` and `privatelink.vaultcore.azure.net`. Queue/table are for ADX and are created regardless; vaultcore is for the Key Vault the hub deploys. There is **no** Data Factory private endpoint or `privatelink.datafactory.azure.net` zone in v15 (the POC's ADF PE came from an older version). Tell Sameer the zone list changed.
 - `dataExplorer-subnet` carries no delegation in v15 (Copilot was right); it hosts the ADX private endpoint when ADX is used.
