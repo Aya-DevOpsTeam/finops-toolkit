@@ -187,6 +187,9 @@ param dataExplorerNetworkSecurityGroupId string = ''
 @description('Optional. Resource ID of the resource group that holds central privatelink DNS zones (blob, dfs, file, queue, table, vaultcore). When set, the template uses those zones for private endpoint DNS and does not create or link zones of its own. The hub virtual network must already be linked to them.')
 param privateDnsZoneResourceGroupId string = ''
 
+@description('Optional. Adopt a pre-existing virtual network (named virtualNetworkName, with the three subnets and NSGs already configured) without modifying it. The template deploys no VNet, subnet, NSG or NAT Gateway resources. Default: false.')
+param useExistingVirtualNetwork bool = false
+
 
 //==============================================================================
 // Resources
@@ -229,6 +232,7 @@ module hub 'modules/hub.bicep' = {
     networkSecurityGroupId: networkSecurityGroupId
     dataExplorerNetworkSecurityGroupId: dataExplorerNetworkSecurityGroupId
     privateDnsZoneResourceGroupId: privateDnsZoneResourceGroupId
+    useExistingVirtualNetwork: useExistingVirtualNetwork
   }
 }
 

@@ -27,7 +27,9 @@ var scriptSubnetName = hub.routing.subnetNames.scripts
 var dataExplorerSubnetName = hub.routing.subnetNames.dataExplorer
 
 // Aya fork: bring-your-own NSG. When an NSG ID is supplied the template does not deploy its own.
-var deployNsg = hub.options.privateRouting && empty(hub.routing.networkSecurityGroups.shared)
+// Aya fork: adopt an existing VNet without modifying it (no VNet/NSG/NAT Gateway resources are deployed).
+var deployNetwork = hub.options.privateRouting && !hub.routing.existingNetwork
+var deployNsg = deployNetwork && empty(hub.routing.networkSecurityGroups.shared)
 var defaultNsgId = deployNsg ? resourceId('Microsoft.Network/networkSecurityGroups', nsgName) : hub.routing.networkSecurityGroups.shared
 var dataExplorerNsgId = empty(hub.routing.networkSecurityGroups.dataExplorer) ? defaultNsgId : hub.routing.networkSecurityGroups.dataExplorer
 
@@ -188,7 +190,7 @@ resource nsg 'Microsoft.Network/networkSecurityGroups@2023-11-01' = if (deployNs
   }
 }
 
-resource vNet 'Microsoft.Network/virtualNetworks@2023-11-01' = if (hub.options.privateRouting) {
+resource vNet 'Microsoft.Network/virtualNetworks@2023-11-01' = if (deployNetwork) {
   name: hub.routing.networkName
   location: hub.location
   tags: getHubTags(hub, 'Microsoft.Network/virtualNetworks')
@@ -213,13 +215,18 @@ resource vNet 'Microsoft.Network/virtualNetworks@2023-11-01' = if (hub.options.p
   }
 }
 
+// Aya fork: read-only reference to a pre-existing VNet
+resource existingVNet 'Microsoft.Network/virtualNetworks@2023-11-01' existing = if (hub.options.privateRouting && hub.routing.existingNetwork) {
+  name: hub.routing.networkName
+}
+
 //------------------------------------------------------------------------------
 // NAT Gateway (provides explicit outbound for script-subnet + dataExplorer-subnet;
 // required by the 'Subnets should be private' policy and the September 2025
 // implicit-outbound retirement)
 //------------------------------------------------------------------------------
 
-resource natGatewayPublicIp 'Microsoft.Network/publicIPAddresses@2023-11-01' = if (hub.options.natGateway) {
+resource natGatewayPublicIp 'Microsoft.Network/publicIPAddresses@2023-11-01' = if (hub.options.natGateway && deployNetwork) {
   name: natGatewayPipName
   location: hub.location
   tags: getHubTags(hub, 'Microsoft.Network/publicIPAddresses')
@@ -232,7 +239,7 @@ resource natGatewayPublicIp 'Microsoft.Network/publicIPAddresses@2023-11-01' = i
   }
 }
 
-resource natGateway 'Microsoft.Network/natGateways@2023-11-01' = if (hub.options.natGateway) {
+resource natGateway 'Microsoft.Network/natGateways@2023-11-01' = if (hub.options.natGateway && deployNetwork) {
   name: natGatewayName
   location: hub.location
   tags: getHubTags(hub, 'Microsoft.Network/natGateways')
@@ -256,9 +263,7 @@ resource natGateway 'Microsoft.Network/natGateways@2023-11-01' = if (hub.options
 // Required for the Azure portal and Storage Explorer
 resource blobPrivateDnsZone 'Microsoft.Network/privateDnsZones@2024-06-01' = if (createDnsZones) {
   name: string(hub.routing.dnsZones.blob.name)
-  dependsOn: [
-    vNet
-  ]
+  dependsOn: deployNetwork ? [vNet] : []
   location: 'global'
   tags: getHubTags(hub, 'Microsoft.Storage/privateDnsZones')
   properties: {}
@@ -279,9 +284,7 @@ resource blobPrivateDnsZone 'Microsoft.Network/privateDnsZones@2024-06-01' = if 
 // Required for Power BI
 resource dfsPrivateDnsZone 'Microsoft.Network/privateDnsZones@2024-06-01' = if (createDnsZones) {
   name: string(hub.routing.dnsZones.dfs.name)
-  dependsOn: [
-    vNet
-  ]
+  dependsOn: deployNetwork ? [vNet] : []
   location: 'global'
   tags: getHubTags(hub, 'Microsoft.Storage/privateDnsZones')
   properties: {}
@@ -302,9 +305,7 @@ resource dfsPrivateDnsZone 'Microsoft.Network/privateDnsZones@2024-06-01' = if (
 // Required for deployment scripts
 resource filePrivateDnsZone 'Microsoft.Network/privateDnsZones@2024-06-01' = if (createDnsZones) {
   name: string(hub.routing.dnsZones.file.name)
-  dependsOn: [
-    vNet
-  ]
+  dependsOn: deployNetwork ? [vNet] : []
   location: 'global'
   tags: getHubTags(hub, 'Microsoft.Storage/privateDnsZones')
   properties: {}
@@ -325,9 +326,7 @@ resource filePrivateDnsZone 'Microsoft.Network/privateDnsZones@2024-06-01' = if 
 // Required for Azure Data Explorer
 resource queuePrivateDnsZone 'Microsoft.Network/privateDnsZones@2024-06-01' = if (createDnsZones) {
   name: string(hub.routing.dnsZones.queue.name)
-  dependsOn: [
-    vNet
-  ]
+  dependsOn: deployNetwork ? [vNet] : []
   location: 'global'
   tags: getHubTags(hub, 'Microsoft.Storage/privateDnsZones')
   properties: {}
@@ -348,9 +347,7 @@ resource queuePrivateDnsZone 'Microsoft.Network/privateDnsZones@2024-06-01' = if
 // Required for Azure Data Explorer
 resource tablePrivateDnsZone 'Microsoft.Network/privateDnsZones@2024-06-01' = if (createDnsZones) {
   name: string(hub.routing.dnsZones.table.name)
-  dependsOn: [
-    vNet
-  ]
+  dependsOn: deployNetwork ? [vNet] : []
   location: 'global'
   tags: getHubTags(hub, 'Microsoft.Storage/privateDnsZones')
   properties: {}
@@ -374,9 +371,7 @@ resource tablePrivateDnsZone 'Microsoft.Network/privateDnsZones@2024-06-01' = if
 
 resource scriptStorageAccount 'Microsoft.Storage/storageAccounts@2022-09-01' = if (hub.options.privateRouting) {
   name: hub.routing.scriptStorage
-  dependsOn: [
-    vNet::scriptSubnet
-  ]
+  dependsOn: deployNetwork ? [vNet::scriptSubnet] : []
   location: hub.location
   sku: {
     name: 'Standard_LRS'
@@ -399,12 +394,7 @@ resource scriptStorageAccount 'Microsoft.Storage/storageAccounts@2022-09-01' = i
 
 resource scriptEndpoint 'Microsoft.Network/privateEndpoints@2023-11-01' = if (hub.options.privateRouting) {
   name: '${scriptStorageAccount.name}-file-ep'
-  dependsOn: createDnsZones ? [
-    vNet::scriptSubnet
-    filePrivateDnsZone
-  ] : [
-    vNet::scriptSubnet
-  ]
+  dependsOn: deployNetwork && createDnsZones ? [vNet::scriptSubnet, filePrivateDnsZone] : deployNetwork ? [vNet::scriptSubnet] : createDnsZones ? [filePrivateDnsZone] : []
   location: hub.location
   tags: getHubTags(hub, 'Microsoft.Network/privateEndpoints')
   properties: {
@@ -446,21 +436,21 @@ resource scriptEndpoint 'Microsoft.Network/privateEndpoints@2023-11-01' = if (hu
 output config HubProperties = hub
 
 @description('Resource ID of the virtual network.')
-output vNetId string = !hub.options.privateRouting ? '' : vNet.id
+output vNetId string = hub.routing.networkId
 
 @description('Virtual network address prefixes.')
 #disable-next-line BCP318 // Null safety warning for conditional resource access
-output vNetAddressSpace array = !hub.options.privateRouting ? [] : vNet.properties.addressSpace.addressPrefixes
+output vNetAddressSpace array = !hub.options.privateRouting ? [] : (hub.routing.existingNetwork ? existingVNet.properties.addressSpace.addressPrefixes : vNet.properties.addressSpace.addressPrefixes)
 
 @description('Virtual network subnets.')
 #disable-next-line BCP318 // Null safety warning for conditional resource access
-output vNetSubnets array = !hub.options.privateRouting ? [] : vNet.properties.subnets
+output vNetSubnets array = !hub.options.privateRouting ? [] : (hub.routing.existingNetwork ? existingVNet.properties.subnets : vNet.properties.subnets)
 
 @description('Resource ID of the FinOps hub network subnet.')
-output finopsHubSubnetId string = !hub.options.privateRouting ? '' : vNet::finopsHubSubnet.id
+output finopsHubSubnetId string = hub.routing.subnets.storage
 
 @description('Resource ID of the script storage account network subnet.')
-output scriptSubnetId string = !hub.options.privateRouting ? '' : vNet::scriptSubnet.id
+output scriptSubnetId string = hub.routing.subnets.scripts
 
 @description('Resource ID of the Data Explorer network subnet.')
-output dataExplorerSubnetId string = !hub.options.privateRouting ? '' : vNet::dataExplorerSubnet.id
+output dataExplorerSubnetId string = hub.routing.subnets.dataExplorer

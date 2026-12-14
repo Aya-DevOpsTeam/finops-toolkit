@@ -34,6 +34,7 @@ type IdNameObject = { id: string, name: string }
     keyVault: 'Resource ID and name for the Key Vault DNS zone.'
   }
   externalDnsZones: 'Indicates the DNS zones are pre-existing in a central resource group; the template does not create or link them.'
+  existingNetwork: 'Indicates the virtual network, subnets and NSGs are pre-existing and managed elsewhere; the template does not create or modify them.'
   subnets: {
     dataExplorer: 'Resource ID of the subnet for the Data Explorer instance.'
     dataFactory: 'Resource ID of the subnet for Data Factory instances.'
@@ -64,6 +65,7 @@ type HubRoutingProperties = {
     keyVault: IdNameObject
   }
   externalDnsZones: bool
+  existingNetwork: bool
   subnets: {
     dataExplorer: string
     dataFactory: string
@@ -235,6 +237,7 @@ func newHubInternal(
   networkSecurityGroupId string,
   dataExplorerNetworkSecurityGroupId string,
   privateDnsZoneResourceGroupId string,
+  useExistingVirtualNetwork bool,
 ) HubProperties => {
   id: id
   name: name
@@ -271,6 +274,7 @@ func newHubInternal(
     }
     // Aya fork: true when zones live in a central resource group and the template must not create or link them
     externalDnsZones: !enablePublicAccess && !empty(privateDnsZoneResourceGroupId)
+    existingNetwork: !enablePublicAccess && useExistingVirtualNetwork
     subnets: {
       dataExplorer: enablePublicAccess ? '' : resourceId('Microsoft.Network/virtualNetworks/subnets', networkName, dataExplorerSubnetName)!
       dataFactory:  enablePublicAccess ? '' : resourceId('Microsoft.Network/virtualNetworks/subnets', networkName, privateEndpointSubnetName)!
@@ -315,6 +319,7 @@ func newHub(
   networkSecurityGroupId string,
   dataExplorerNetworkSecurityGroupId string,
   privateDnsZoneResourceGroupId string,
+  useExistingVirtualNetwork bool,
 ) HubProperties => newHubInternal(
   '${resourceGroup().id}/providers/Microsoft.Cloud/hubs/${name}',  // id
   name,
@@ -337,7 +342,8 @@ func newHub(
   empty(dataExplorerSubnetName) ? 'dataExplorer-subnet' : dataExplorerSubnetName,
   networkSecurityGroupId,
   dataExplorerNetworkSecurityGroupId,
-  privateDnsZoneResourceGroupId
+  privateDnsZoneResourceGroupId,
+  useExistingVirtualNetwork
 )
 
 //------------------------------------------------------------------------------
