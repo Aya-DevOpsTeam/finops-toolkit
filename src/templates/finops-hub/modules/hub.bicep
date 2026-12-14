@@ -195,6 +195,9 @@ param networkSecurityGroupId string = ''
 @description('Optional. Resource ID of an existing NSG for the Data Explorer subnet. Defaults to networkSecurityGroupId.')
 param dataExplorerNetworkSecurityGroupId string = ''
 
+@description('Optional. Resource ID of the resource group that holds central privatelink DNS zones (blob, dfs, file, queue, table, vaultcore). When set, the template uses those zones for private endpoint DNS and does not create or link zones of its own. The hub virtual network must already be linked to them.')
+param privateDnsZoneResourceGroupId string = ''
+
 @description('Optional. Enable telemetry to track anonymous module usage trends, monitor for bugs, and improve future releases.')
 param enableDefaultTelemetry bool = true
 
@@ -224,7 +227,8 @@ var hub = newHub(
   scriptSubnetName,
   dataExplorerSubnetName,
   networkSecurityGroupId,
-  dataExplorerNetworkSecurityGroupId
+  dataExplorerNetworkSecurityGroupId,
+  privateDnsZoneResourceGroupId
 )
 
 var useFabric = !empty(fabricQueryUri)

@@ -256,26 +256,7 @@ resource dataFactory 'Microsoft.DataFactory/factories@2018-06-01' existing = {
   ]
 }
 
-resource blobPrivateDnsZone 'Microsoft.Network/privateDnsZones@2024-06-01' existing = {
-  name: 'privatelink.blob.${environment().suffixes.storage}'
-  dependsOn: [
-    appRegistration
-  ]
-}
-
-resource queuePrivateDnsZone 'Microsoft.Network/privateDnsZones@2024-06-01' existing = {
-  name: 'privatelink.queue.${environment().suffixes.storage}'
-  dependsOn: [
-    appRegistration
-  ]
-}
-
-resource tablePrivateDnsZone 'Microsoft.Network/privateDnsZones@2024-06-01' existing = {
-  name: 'privatelink.table.${environment().suffixes.storage}'
-  dependsOn: [
-    appRegistration
-  ]
-}
+// Aya fork: storage DNS zone IDs come from app.hub.routing.dnsZones so they can point at central zones.
 
 resource storage 'Microsoft.Storage/storageAccounts@2022-09-01' existing = {
   name: app.storage
@@ -520,19 +501,19 @@ resource dataExplorerPrivateDnsZoneGroup 'Microsoft.Network/privateEndpoints/pri
       {
         name: 'privatelink-blob-core-windows-net'
         properties: {
-          privateDnsZoneId: blobPrivateDnsZone.id
+          privateDnsZoneId: app.hub.routing.dnsZones.blob.id
         }
       }
       {
         name: 'privatelink-table-core-windows-net'
         properties: {
-          privateDnsZoneId: tablePrivateDnsZone.id
+          privateDnsZoneId: app.hub.routing.dnsZones.table.id
         }
       }
       {
         name: 'privatelink-queue-core-windows-net'
         properties: {
-          privateDnsZoneId: queuePrivateDnsZone.id
+          privateDnsZoneId: app.hub.routing.dnsZones.queue.id
         }
       }
     ]

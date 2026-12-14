@@ -31,6 +31,9 @@ var deployNsg = hub.options.privateRouting && empty(hub.routing.networkSecurityG
 var defaultNsgId = deployNsg ? resourceId('Microsoft.Network/networkSecurityGroups', nsgName) : hub.routing.networkSecurityGroups.shared
 var dataExplorerNsgId = empty(hub.routing.networkSecurityGroups.dataExplorer) ? defaultNsgId : hub.routing.networkSecurityGroups.dataExplorer
 
+// Aya fork: central DNS zones. When a zone resource group is supplied the template neither creates nor links zones.
+var createDnsZones = hub.options.privateRouting && !hub.routing.externalDnsZones
+
 // Azure Policy requires private mode subnets to set defaultOutboundAccess to false explicitly.
 var subnets = !hub.options.privateRouting ? [] : [
   {
@@ -251,7 +254,7 @@ resource natGateway 'Microsoft.Network/natGateways@2023-11-01' = if (hub.options
 //------------------------------------------------------------------------------
 
 // Required for the Azure portal and Storage Explorer
-resource blobPrivateDnsZone 'Microsoft.Network/privateDnsZones@2024-06-01' = if (hub.options.privateRouting) {
+resource blobPrivateDnsZone 'Microsoft.Network/privateDnsZones@2024-06-01' = if (createDnsZones) {
   name: string(hub.routing.dnsZones.blob.name)
   dependsOn: [
     vNet
@@ -274,7 +277,7 @@ resource blobPrivateDnsZone 'Microsoft.Network/privateDnsZones@2024-06-01' = if 
 }
 
 // Required for Power BI
-resource dfsPrivateDnsZone 'Microsoft.Network/privateDnsZones@2024-06-01' = if (hub.options.privateRouting) {
+resource dfsPrivateDnsZone 'Microsoft.Network/privateDnsZones@2024-06-01' = if (createDnsZones) {
   name: string(hub.routing.dnsZones.dfs.name)
   dependsOn: [
     vNet
@@ -297,7 +300,7 @@ resource dfsPrivateDnsZone 'Microsoft.Network/privateDnsZones@2024-06-01' = if (
 }
 
 // Required for deployment scripts
-resource filePrivateDnsZone 'Microsoft.Network/privateDnsZones@2024-06-01' = if (hub.options.privateRouting) {
+resource filePrivateDnsZone 'Microsoft.Network/privateDnsZones@2024-06-01' = if (createDnsZones) {
   name: string(hub.routing.dnsZones.file.name)
   dependsOn: [
     vNet
@@ -320,7 +323,7 @@ resource filePrivateDnsZone 'Microsoft.Network/privateDnsZones@2024-06-01' = if 
 }
 
 // Required for Azure Data Explorer
-resource queuePrivateDnsZone 'Microsoft.Network/privateDnsZones@2024-06-01' = if (hub.options.privateRouting) {
+resource queuePrivateDnsZone 'Microsoft.Network/privateDnsZones@2024-06-01' = if (createDnsZones) {
   name: string(hub.routing.dnsZones.queue.name)
   dependsOn: [
     vNet
@@ -343,7 +346,7 @@ resource queuePrivateDnsZone 'Microsoft.Network/privateDnsZones@2024-06-01' = if
 }
 
 // Required for Azure Data Explorer
-resource tablePrivateDnsZone 'Microsoft.Network/privateDnsZones@2024-06-01' = if (hub.options.privateRouting) {
+resource tablePrivateDnsZone 'Microsoft.Network/privateDnsZones@2024-06-01' = if (createDnsZones) {
   name: string(hub.routing.dnsZones.table.name)
   dependsOn: [
     vNet
@@ -396,7 +399,10 @@ resource scriptStorageAccount 'Microsoft.Storage/storageAccounts@2022-09-01' = i
 
 resource scriptEndpoint 'Microsoft.Network/privateEndpoints@2023-11-01' = if (hub.options.privateRouting) {
   name: '${scriptStorageAccount.name}-file-ep'
-  dependsOn: [
+  dependsOn: createDnsZones ? [
+    vNet::scriptSubnet
+    filePrivateDnsZone
+  ] : [
     vNet::scriptSubnet
   ]
   location: hub.location
@@ -421,9 +427,9 @@ resource scriptEndpoint 'Microsoft.Network/privateEndpoints@2023-11-01' = if (hu
     properties: {
       privateDnsZoneConfigs: [
         {
-          name: filePrivateDnsZone.name
+          name: hub.routing.dnsZones.file.name
           properties: {
-            privateDnsZoneId: filePrivateDnsZone.id
+            privateDnsZoneId: hub.routing.dnsZones.file.id
           }
         }
       ]

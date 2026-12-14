@@ -184,6 +184,9 @@ param networkSecurityGroupId string = ''
 @description('Optional. Resource ID of an existing NSG to associate with the Data Explorer subnet. Defaults to networkSecurityGroupId.')
 param dataExplorerNetworkSecurityGroupId string = ''
 
+@description('Optional. Resource ID of the resource group that holds central privatelink DNS zones (blob, dfs, file, queue, table, vaultcore). When set, the template uses those zones for private endpoint DNS and does not create or link zones of its own. The hub virtual network must already be linked to them.')
+param privateDnsZoneResourceGroupId string = ''
+
 
 //==============================================================================
 // Resources
@@ -225,6 +228,7 @@ module hub 'modules/hub.bicep' = {
     dataExplorerSubnetName: dataExplorerSubnetName
     networkSecurityGroupId: networkSecurityGroupId
     dataExplorerNetworkSecurityGroupId: dataExplorerNetworkSecurityGroupId
+    privateDnsZoneResourceGroupId: privateDnsZoneResourceGroupId
   }
 }
 

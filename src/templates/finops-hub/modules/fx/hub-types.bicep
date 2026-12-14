@@ -31,7 +31,9 @@ type IdNameObject = { id: string, name: string }
     file: 'Resource ID and name for the file storage DNS zone.'
     queue: 'Resource ID and name for the queue storage DNS zone.'
     table: 'Resource ID and name for the table storage DNS zone.'
+    keyVault: 'Resource ID and name for the Key Vault DNS zone.'
   }
+  externalDnsZones: 'Indicates the DNS zones are pre-existing in a central resource group; the template does not create or link them.'
   subnets: {
     dataExplorer: 'Resource ID of the subnet for the Data Explorer instance.'
     dataFactory: 'Resource ID of the subnet for Data Factory instances.'
@@ -59,7 +61,9 @@ type HubRoutingProperties = {
     file: IdNameObject
     queue: IdNameObject
     table: IdNameObject
+    keyVault: IdNameObject
   }
+  externalDnsZones: bool
   subnets: {
     dataExplorer: string
     dataFactory: string
@@ -196,7 +200,13 @@ func idName(name string, resourceType string) IdNameObject => {
 }
 
 // cSpell:ignore privatelink
-func dnsZoneIdName(type string) IdNameObject => idName('privatelink.${type}.${environment().suffixes.storage}', 'Microsoft.Network/privateDnsZones')
+// Aya fork: when a central DNS zone resource group is supplied, zone IDs point there instead of the hub resource group.
+func privateDnsZoneIdName(zoneName string, zoneScope string) IdNameObject => {
+  id: empty(zoneScope) ? resourceId('Microsoft.Network/privateDnsZones', zoneName) : '${zoneScope}/providers/Microsoft.Network/privateDnsZones/${zoneName}'
+  name: zoneName
+}
+func dnsZoneIdName(type string, zoneScope string) IdNameObject => privateDnsZoneIdName('privatelink.${type}.${environment().suffixes.storage}', zoneScope)
+func keyVaultDnsZoneIdName(zoneScope string) IdNameObject => privateDnsZoneIdName('privatelink${replace(environment().suffixes.keyvaultDns, 'vault', 'vaultcore')}', zoneScope)  // cSpell:ignore vaultcore
 
 //------------------------------------------------------------------------------
 // Hub config
@@ -224,6 +234,7 @@ func newHubInternal(
   dataExplorerSubnetName string,
   networkSecurityGroupId string,
   dataExplorerNetworkSecurityGroupId string,
+  privateDnsZoneResourceGroupId string,
 ) HubProperties => {
   id: id
   name: name
@@ -251,12 +262,15 @@ func newHubInternal(
     networkName: enablePublicAccess ? '' : networkName
     scriptStorage: enablePublicAccess ? '' : '${take(safeStorageName(name), 16 - length(suffix))}script${suffix}'
     dnsZones: {
-      blob:  enablePublicAccess ? { id:'', name:'' } : dnsZoneIdName('blob')
-      dfs:   enablePublicAccess ? { id:'', name:'' } : dnsZoneIdName('dfs')
-      file:  enablePublicAccess ? { id:'', name:'' } : dnsZoneIdName('file')
-      queue: enablePublicAccess ? { id:'', name:'' } : dnsZoneIdName('queue')
-      table: enablePublicAccess ? { id:'', name:'' } : dnsZoneIdName('table')
+      blob:     enablePublicAccess ? { id:'', name:'' } : dnsZoneIdName('blob', privateDnsZoneResourceGroupId)
+      dfs:      enablePublicAccess ? { id:'', name:'' } : dnsZoneIdName('dfs', privateDnsZoneResourceGroupId)
+      file:     enablePublicAccess ? { id:'', name:'' } : dnsZoneIdName('file', privateDnsZoneResourceGroupId)
+      queue:    enablePublicAccess ? { id:'', name:'' } : dnsZoneIdName('queue', privateDnsZoneResourceGroupId)
+      table:    enablePublicAccess ? { id:'', name:'' } : dnsZoneIdName('table', privateDnsZoneResourceGroupId)
+      keyVault: enablePublicAccess ? { id:'', name:'' } : keyVaultDnsZoneIdName(privateDnsZoneResourceGroupId)
     }
+    // Aya fork: true when zones live in a central resource group and the template must not create or link them
+    externalDnsZones: !enablePublicAccess && !empty(privateDnsZoneResourceGroupId)
     subnets: {
       dataExplorer: enablePublicAccess ? '' : resourceId('Microsoft.Network/virtualNetworks/subnets', networkName, dataExplorerSubnetName)!
       dataFactory:  enablePublicAccess ? '' : resourceId('Microsoft.Network/virtualNetworks/subnets', networkName, privateEndpointSubnetName)!
@@ -300,6 +314,7 @@ func newHub(
   dataExplorerSubnetName string,
   networkSecurityGroupId string,
   dataExplorerNetworkSecurityGroupId string,
+  privateDnsZoneResourceGroupId string,
 ) HubProperties => newHubInternal(
   '${resourceGroup().id}/providers/Microsoft.Cloud/hubs/${name}',  // id
   name,
@@ -321,7 +336,8 @@ func newHub(
   empty(scriptSubnetName) ? 'script-subnet' : scriptSubnetName,
   empty(dataExplorerSubnetName) ? 'dataExplorer-subnet' : dataExplorerSubnetName,
   networkSecurityGroupId,
-  dataExplorerNetworkSecurityGroupId
+  dataExplorerNetworkSecurityGroupId,
+  privateDnsZoneResourceGroupId
 )
 
 //------------------------------------------------------------------------------
