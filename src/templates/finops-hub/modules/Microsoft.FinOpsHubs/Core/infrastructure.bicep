@@ -21,9 +21,15 @@ var natGatewayName = '${hub.routing.networkName}-natgw'
 var natGatewayPipName = '${hub.routing.networkName}-natgw-pip'
 
 // Workaround https://github.com/Azure/bicep/issues/1853
-var finopsHubSubnetName = 'private-endpoint-subnet'
-var scriptSubnetName = 'script-subnet'
-var dataExplorerSubnetName = 'dataExplorer-subnet'
+// Aya fork: names come from hub.routing.subnetNames (upstream defaults when not set)
+var finopsHubSubnetName = hub.routing.subnetNames.privateEndpoint
+var scriptSubnetName = hub.routing.subnetNames.scripts
+var dataExplorerSubnetName = hub.routing.subnetNames.dataExplorer
+
+// Aya fork: bring-your-own NSG. When an NSG ID is supplied the template does not deploy its own.
+var deployNsg = hub.options.privateRouting && empty(hub.routing.networkSecurityGroups.shared)
+var defaultNsgId = deployNsg ? resourceId('Microsoft.Network/networkSecurityGroups', nsgName) : hub.routing.networkSecurityGroups.shared
+var dataExplorerNsgId = empty(hub.routing.networkSecurityGroups.dataExplorer) ? defaultNsgId : hub.routing.networkSecurityGroups.dataExplorer
 
 // Azure Policy requires private mode subnets to set defaultOutboundAccess to false explicitly.
 var subnets = !hub.options.privateRouting ? [] : [
@@ -33,7 +39,7 @@ var subnets = !hub.options.privateRouting ? [] : [
       addressPrefix: cidrSubnet(hub.options.networkAddressPrefix, 28, 0)
       defaultOutboundAccess: !hub.options.natGateway
       networkSecurityGroup: {
-        id: nsg.id
+        id: defaultNsgId
       }
       serviceEndpoints: [
         {
@@ -53,7 +59,7 @@ var subnets = !hub.options.privateRouting ? [] : [
         }
       } : {})
       networkSecurityGroup: {
-        id: nsg.id
+        id: defaultNsgId
       }
       delegations: [
         {
@@ -76,7 +82,7 @@ var subnets = !hub.options.privateRouting ? [] : [
         }
       } : {})
       networkSecurityGroup: {
-        id: nsg.id
+        id: dataExplorerNsgId
       }
     }
   }
@@ -91,7 +97,7 @@ var subnets = !hub.options.privateRouting ? [] : [
 // Network
 //------------------------------------------------------------------------------
 
-resource nsg 'Microsoft.Network/networkSecurityGroups@2023-11-01' = if (hub.options.privateRouting) {
+resource nsg 'Microsoft.Network/networkSecurityGroups@2023-11-01' = if (deployNsg) {
   name: nsgName
   location: hub.location
   tags: getHubTags(hub, 'Microsoft.Storage/networkSecurityGroups')
@@ -183,9 +189,10 @@ resource vNet 'Microsoft.Network/virtualNetworks@2023-11-01' = if (hub.options.p
   name: hub.routing.networkName
   location: hub.location
   tags: getHubTags(hub, 'Microsoft.Network/virtualNetworks')
-  dependsOn: hub.options.natGateway ? [
-    natGateway
-  ] : []
+  dependsOn: union(
+    hub.options.natGateway ? [natGateway] : [],
+    deployNsg ? [nsg] : []
+  )
   properties: {
     addressSpace: {
       addressPrefixes: [hub.options.networkAddressPrefix]
