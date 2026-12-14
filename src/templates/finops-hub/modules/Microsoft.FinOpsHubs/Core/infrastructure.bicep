@@ -189,10 +189,7 @@ resource vNet 'Microsoft.Network/virtualNetworks@2023-11-01' = if (hub.options.p
   name: hub.routing.networkName
   location: hub.location
   tags: getHubTags(hub, 'Microsoft.Network/virtualNetworks')
-  dependsOn: union(
-    hub.options.natGateway ? [natGateway] : [],
-    deployNsg ? [nsg] : []
-  )
+  dependsOn: hub.options.natGateway && deployNsg ? [natGateway, nsg] : hub.options.natGateway ? [natGateway] : deployNsg ? [nsg] : []
   properties: {
     addressSpace: {
       addressPrefixes: [hub.options.networkAddressPrefix]
