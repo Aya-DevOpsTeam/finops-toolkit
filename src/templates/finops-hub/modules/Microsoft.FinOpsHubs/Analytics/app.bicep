@@ -142,6 +142,14 @@ var ftkReleaseUri = indexOf(finOpsToolkitVersion, '-dev') != -1
 var useFabric = !empty(fabricQueryUri)
 var useAzure = !useFabric && !empty(clusterName)
 
+// Aya: When using Fabric, push data from Data Factory into the eventhouse with a Copy activity instead
+// of having the eventhouse pull it from storage (".ingest ... ;impersonate"). The pull path cannot pass
+// the storage firewall when private networking is enabled (trusted services, trusted workspace access
+// and Fabric managed private endpoints do not cover KQL pull ingestion). Data Factory reads the parquet
+// file through its managed private endpoint and queues it to the eventhouse ingest endpoint instead.
+// See https://github.com/microsoft/finops-toolkit/issues/2061.
+var useFabricPushIngestion = useFabric
+
 // cSpell:ignore ftkver, privatelink
 var dataExplorerDnsSuffixLookup = {
   AzureCloud: 'kusto.windows.net'
@@ -1351,7 +1359,87 @@ resource pipeline_ToDataExplorer 'Microsoft.DataFactory/factories/pipelines@2018
                       }
                     }
                   }
-                  { // Ingest Data
+                  useFabricPushIngestion ? { // Ingest Data (Fabric push: Data Factory reads via private endpoint, queues to eventhouse)
+                    name: 'Ingest Data'
+                    type: 'Copy'
+                    dependsOn: [
+                      {
+                        activity: 'Pre-Ingest Cleanup'
+                        dependencyConditions: [
+                          'Succeeded'
+                        ]
+                      }
+                    ]
+                    policy: {
+                      timeout: '0.12:00:00'
+                      retry: 3
+                      retryIntervalInSeconds: 120
+                      secureOutput: false
+                      secureInput: false
+                    }
+                    userProperties: []
+                    typeProperties: {
+                      source: {
+                        type: 'ParquetSource'
+                        storeSettings: {
+                          type: 'AzureBlobFSReadSettings'
+                          recursive: false
+                          enablePartitionDiscovery: false
+                        }
+                        formatSettings: {
+                          type: 'ParquetReadSettings'
+                        }
+                      }
+                      sink: {
+                        type: 'AzureDataExplorerSink'
+                        // Do not set ingestionMappingName: the *_mapping objects are parquet mappings and the Copy
+                        // sink re-serializes rows before queuing them. Columns are mapped by name (case-insensitive);
+                        // the raw tables are a superset of every supported export schema so no source column is lost.
+                        flushImmediately: true
+                        additionalProperties: {
+                          // Same drop-by tags as the .ingest command so Pre-/Post-Ingest Cleanup keep working.
+                          tags: {
+                            value: '@concat(\'["drop-by:\', pipeline().parameters.ingestionId, \'","drop-by:\', pipeline().parameters.folderPath, \'/\', pipeline().parameters.originalFileName, \'","drop-by:ftk-version-${finOpsToolkitVersion}"]\')'
+                            type: 'Expression'
+                          }
+                        }
+                      }
+                      enableStaging: false
+                      translator: {
+                        type: 'TabularTranslator'
+                        typeConversion: true
+                        typeConversionSettings: {
+                          allowDataTruncation: true
+                          treatBooleanAsNumber: false
+                        }
+                      }
+                    }
+                    inputs: [
+                      {
+                        referenceName: core.datasets.ingestion
+                        type: 'DatasetReference'
+                        parameters: {
+                          blobPath: {
+                            value: '@concat(pipeline().parameters.folderPath, \'/\', pipeline().parameters.fileName)'
+                            type: 'Expression'
+                          }
+                        }
+                      }
+                    ]
+                    outputs: [
+                      {
+                        referenceName: dataset_dataExplorer.name
+                        type: 'DatasetReference'
+                        parameters: {
+                          database: INGESTION_DB  // Do not use dynamic reference since that won't work with Fabric
+                          table: {
+                            value: '@pipeline().parameters.table'
+                            type: 'Expression'
+                          }
+                        }
+                      }
+                    ]
+                  } : { // Ingest Data (upstream: eventhouse/cluster pulls the file from storage)
                     name: 'Ingest Data'
                     type: 'AzureDataExplorerCommand'
                     dependsOn: [
@@ -1477,7 +1565,12 @@ resource pipeline_ToDataExplorer 'Microsoft.DataFactory/factories/pipelines@2018
                     userProperties: []
                     typeProperties: {
                       message: {
-                        value: '@concat(\'Data Explorer ingestion into the \', pipeline().parameters.table, \' table failed. Please fix the error and rerun ingestion for the following folder path: "\', pipeline().parameters.folderPath, \'". File: \', pipeline().parameters.originalFileName, \'. Error: \', if(greater(length(activity(\'Ingest Data\').output.errors), 0), activity(\'Ingest Data\').output.errors[0].Message, \'Unknown\'), \' (Code: \', if(greater(length(activity(\'Ingest Data\').output.errors), 0), activity(\'Ingest Data\').output.errors[0].Code, \'None\'), \')\')'
+                        // Aya: a failed Copy activity (and a failed command) carries its error in activity().error,
+                        // not output.errors; reading output.errors on a failed activity yields "Failed to interpret
+                        // Ingestion Failed Error fail message or error code" and hides the real cause.
+                        value: useFabricPushIngestion
+                          ? '@concat(\'Data Explorer ingestion into the \', pipeline().parameters.table, \' table failed. Please fix the error and rerun ingestion for the following folder path: "\', pipeline().parameters.folderPath, \'". File: \', pipeline().parameters.originalFileName, \'. Error: \', coalesce(activity(\'Ingest Data\').error.message, \'Unknown\'), \' (Code: \', coalesce(activity(\'Ingest Data\').error.errorCode, \'None\'), \')\')'
+                          : '@concat(\'Data Explorer ingestion into the \', pipeline().parameters.table, \' table failed. Please fix the error and rerun ingestion for the following folder path: "\', pipeline().parameters.folderPath, \'". File: \', pipeline().parameters.originalFileName, \'. Error: \', if(greater(length(activity(\'Ingest Data\').output.errors), 0), activity(\'Ingest Data\').output.errors[0].Message, \'Unknown\'), \' (Code: \', if(greater(length(activity(\'Ingest Data\').output.errors), 0), activity(\'Ingest Data\').output.errors[0].Code, \'None\'), \')\')'
                         type: 'Expression'
                       }
                       errorCode: 'DataExplorerIngestionFailed'
