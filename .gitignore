@@ -393,3 +393,4 @@ release/scloud-occurrence-report.md
 .claude/ftk-status*.md
 whatif.txt
 params/*.json
+finops-hub.json
