@@ -1,0 +1,283 @@
+From 16079e22607c27b72d89746402839b312283beae Mon Sep 17 00:00:00 2001
+From: Brandon LeBlanc <brandon@aya.local>
+Date: Mon, 14 Dec 2026 21:01:37 +0000
+Subject: [PATCH] Parameterize VNet/subnet names and allow bring-your-own NSG
+ (Aya naming standard)
+
+---
+ src/templates/finops-hub/main.bicep           | 25 ++++++++
+ .../Core/infrastructure.bicep                 | 27 +++++----
+ .../finops-hub/modules/fx/hub-types.bicep     | 59 ++++++++++++++++---
+ src/templates/finops-hub/modules/hub.bicep    | 27 ++++++++-
+ 4 files changed, 120 insertions(+), 18 deletions(-)
+
+diff --git a/src/templates/finops-hub/main.bicep b/src/templates/finops-hub/main.bicep
+index 03be523..3840888 100644
+--- a/src/templates/finops-hub/main.bicep
++++ b/src/templates/finops-hub/main.bicep
+@@ -165,6 +165,25 @@ param enableNatGateway bool = false
+ @description('Optional. Address space for the workload. Minimum /26 subnet size is required for the workload. Default: "10.20.30.0/26".')
+ param virtualNetworkAddressPrefix string = '10.20.30.0/26'
+ 
++// Aya fork: network naming and bring-your-own NSG. Empty values keep the upstream defaults.
++@description('Optional. Name of the virtual network to deploy or adopt. Must live in the hub resource group. Default: "<hubName>-vnet-<location>".')
++param virtualNetworkName string = ''
++
++@description('Optional. Name of the private endpoint subnet (/28). Default: "private-endpoint-subnet".')
++param privateEndpointSubnetName string = ''
++
++@description('Optional. Name of the deployment script subnet (/28, delegated to Microsoft.ContainerInstance/containerGroups). Default: "script-subnet".')
++param scriptSubnetName string = ''
++
++@description('Optional. Name of the Data Explorer subnet (/27). Default: "dataExplorer-subnet".')
++param dataExplorerSubnetName string = ''
++
++@description('Optional. Resource ID of an existing NSG to associate with the private endpoint and script subnets. When set, the template does not deploy its own NSG.')
++param networkSecurityGroupId string = ''
++
++@description('Optional. Resource ID of an existing NSG to associate with the Data Explorer subnet. Defaults to networkSecurityGroupId.')
++param dataExplorerNetworkSecurityGroupId string = ''
++
+ 
+ //==============================================================================
+ // Resources
+@@ -200,6 +219,12 @@ module hub 'modules/hub.bicep' = {
+     enablePublicAccess: enablePublicAccess
+     enableNatGateway: enableNatGateway
+     virtualNetworkAddressPrefix: virtualNetworkAddressPrefix
++    virtualNetworkName: virtualNetworkName
++    privateEndpointSubnetName: privateEndpointSubnetName
++    scriptSubnetName: scriptSubnetName
++    dataExplorerSubnetName: dataExplorerSubnetName
++    networkSecurityGroupId: networkSecurityGroupId
++    dataExplorerNetworkSecurityGroupId: dataExplorerNetworkSecurityGroupId
+   }
+ }
+ 
+diff --git a/src/templates/finops-hub/modules/Microsoft.FinOpsHubs/Core/infrastructure.bicep b/src/templates/finops-hub/modules/Microsoft.FinOpsHubs/Core/infrastructure.bicep
+index 4c9934b..119e6c2 100644
+--- a/src/templates/finops-hub/modules/Microsoft.FinOpsHubs/Core/infrastructure.bicep
++++ b/src/templates/finops-hub/modules/Microsoft.FinOpsHubs/Core/infrastructure.bicep
+@@ -21,9 +21,15 @@ var natGatewayName = '${hub.routing.networkName}-natgw'
+ var natGatewayPipName = '${hub.routing.networkName}-natgw-pip'
+ 
+ // Workaround https://github.com/Azure/bicep/issues/1853
+-var finopsHubSubnetName = 'private-endpoint-subnet'
+-var scriptSubnetName = 'script-subnet'
+-var dataExplorerSubnetName = 'dataExplorer-subnet'
++// Aya fork: names come from hub.routing.subnetNames (upstream defaults when not set)
++var finopsHubSubnetName = hub.routing.subnetNames.privateEndpoint
++var scriptSubnetName = hub.routing.subnetNames.scripts
++var dataExplorerSubnetName = hub.routing.subnetNames.dataExplorer
++
++// Aya fork: bring-your-own NSG. When an NSG ID is supplied the template does not deploy its own.
++var deployNsg = hub.options.privateRouting && empty(hub.routing.networkSecurityGroups.shared)
++var defaultNsgId = deployNsg ? resourceId('Microsoft.Network/networkSecurityGroups', nsgName) : hub.routing.networkSecurityGroups.shared
++var dataExplorerNsgId = empty(hub.routing.networkSecurityGroups.dataExplorer) ? defaultNsgId : hub.routing.networkSecurityGroups.dataExplorer
+ 
+ // Azure Policy requires private mode subnets to set defaultOutboundAccess to false explicitly.
+ var subnets = !hub.options.privateRouting ? [] : [
+@@ -33,7 +39,7 @@ var subnets = !hub.options.privateRouting ? [] : [
+       addressPrefix: cidrSubnet(hub.options.networkAddressPrefix, 28, 0)
+       defaultOutboundAccess: !hub.options.natGateway
+       networkSecurityGroup: {
+-        id: nsg.id
++        id: defaultNsgId
+       }
+       serviceEndpoints: [
+         {
+@@ -53,7 +59,7 @@ var subnets = !hub.options.privateRouting ? [] : [
+         }
+       } : {})
+       networkSecurityGroup: {
+-        id: nsg.id
++        id: defaultNsgId
+       }
+       delegations: [
+         {
+@@ -76,7 +82,7 @@ var subnets = !hub.options.privateRouting ? [] : [
+         }
+       } : {})
+       networkSecurityGroup: {
+-        id: nsg.id
++        id: dataExplorerNsgId
+       }
+     }
+   }
+@@ -91,7 +97,7 @@ var subnets = !hub.options.privateRouting ? [] : [
+ // Network
+ //------------------------------------------------------------------------------
+ 
+-resource nsg 'Microsoft.Network/networkSecurityGroups@2023-11-01' = if (hub.options.privateRouting) {
++resource nsg 'Microsoft.Network/networkSecurityGroups@2023-11-01' = if (deployNsg) {
+   name: nsgName
+   location: hub.location
+   tags: getHubTags(hub, 'Microsoft.Storage/networkSecurityGroups')
+@@ -183,9 +189,10 @@ resource vNet 'Microsoft.Network/virtualNetworks@2023-11-01' = if (hub.options.p
+   name: hub.routing.networkName
+   location: hub.location
+   tags: getHubTags(hub, 'Microsoft.Network/virtualNetworks')
+-  dependsOn: hub.options.natGateway ? [
+-    natGateway
+-  ] : []
++  dependsOn: union(
++    hub.options.natGateway ? [natGateway] : [],
++    deployNsg ? [nsg] : []
++  )
+   properties: {
+     addressSpace: {
+       addressPrefixes: [hub.options.networkAddressPrefix]
+diff --git a/src/templates/finops-hub/modules/fx/hub-types.bicep b/src/templates/finops-hub/modules/fx/hub-types.bicep
+index f3727bf..54e7ab0 100644
+--- a/src/templates/finops-hub/modules/fx/hub-types.bicep
++++ b/src/templates/finops-hub/modules/fx/hub-types.bicep
+@@ -39,6 +39,15 @@ type IdNameObject = { id: string, name: string }
+     scripts: 'Resource ID of the subnet for deployment script storage.'
+     storage: 'Resource ID of the subnet for storage accounts.'
+   }
++  subnetNames: {
++    privateEndpoint: 'Name of the subnet that hosts private endpoints.'
++    scripts: 'Name of the subnet used by deployment script containers.'
++    dataExplorer: 'Name of the subnet reserved for the Data Explorer private endpoint.'
++  }
++  networkSecurityGroups: {
++    shared: 'Resource ID of an existing NSG for the private endpoint and script subnets. Empty to deploy the default NSG.'
++    dataExplorer: 'Resource ID of an existing NSG for the Data Explorer subnet. Empty to reuse the default NSG.'
++  }
+ })
+ type HubRoutingProperties = {
+   networkId: string
+@@ -58,6 +67,16 @@ type HubRoutingProperties = {
+     scripts: string
+     storage: string
+   }
++  // Aya fork: configurable subnet names and bring-your-own NSGs
++  subnetNames: {
++    privateEndpoint: string
++    scripts: string
++    dataExplorer: string
++  }
++  networkSecurityGroups: {
++    shared: string
++    dataExplorer: string
++  }
+ }
+ 
+ @export()
+@@ -200,6 +219,11 @@ func newHubInternal(
+   networkName string,
+   networkAddressPrefix string,
+   isTelemetryEnabled bool,
++  privateEndpointSubnetName string,
++  scriptSubnetName string,
++  dataExplorerSubnetName string,
++  networkSecurityGroupId string,
++  dataExplorerNetworkSecurityGroupId string,
+ ) HubProperties => {
+   id: id
+   name: name
+@@ -234,11 +258,20 @@ func newHubInternal(
+       table: enablePublicAccess ? { id:'', name:'' } : dnsZoneIdName('table')
+     }
+     subnets: {
+-      dataExplorer: enablePublicAccess ? '' : resourceId('Microsoft.Network/virtualNetworks/subnets', networkName, 'dataExplorer-subnet')!
+-      dataFactory:  enablePublicAccess ? '' : resourceId('Microsoft.Network/virtualNetworks/subnets', networkName, 'private-endpoint-subnet')!
+-      keyVault:     enablePublicAccess ? '' : resourceId('Microsoft.Network/virtualNetworks/subnets', networkName, 'private-endpoint-subnet')!
+-      scripts:      enablePublicAccess ? '' : resourceId('Microsoft.Network/virtualNetworks/subnets', networkName, 'script-subnet')!
+-      storage:      enablePublicAccess ? '' : resourceId('Microsoft.Network/virtualNetworks/subnets', networkName, 'private-endpoint-subnet')!
++      dataExplorer: enablePublicAccess ? '' : resourceId('Microsoft.Network/virtualNetworks/subnets', networkName, dataExplorerSubnetName)!
++      dataFactory:  enablePublicAccess ? '' : resourceId('Microsoft.Network/virtualNetworks/subnets', networkName, privateEndpointSubnetName)!
++      keyVault:     enablePublicAccess ? '' : resourceId('Microsoft.Network/virtualNetworks/subnets', networkName, privateEndpointSubnetName)!
++      scripts:      enablePublicAccess ? '' : resourceId('Microsoft.Network/virtualNetworks/subnets', networkName, scriptSubnetName)!
++      storage:      enablePublicAccess ? '' : resourceId('Microsoft.Network/virtualNetworks/subnets', networkName, privateEndpointSubnetName)!
++    }
++    subnetNames: {
++      privateEndpoint: privateEndpointSubnetName
++      scripts: scriptSubnetName
++      dataExplorer: dataExplorerSubnetName
++    }
++    networkSecurityGroups: {
++      shared: enablePublicAccess ? '' : networkSecurityGroupId
++      dataExplorer: enablePublicAccess ? '' : dataExplorerNetworkSecurityGroupId
+     }
+   }
+   core: {
+@@ -261,6 +294,12 @@ func newHub(
+   enableNatGateway bool,
+   networkAddressPrefix string,
+   isTelemetryEnabled bool,
++  virtualNetworkName string,
++  privateEndpointSubnetName string,
++  scriptSubnetName string,
++  dataExplorerSubnetName string,
++  networkSecurityGroupId string,
++  dataExplorerNetworkSecurityGroupId string,
+ ) HubProperties => newHubInternal(
+   '${resourceGroup().id}/providers/Microsoft.Cloud/hubs/${name}',  // id
+   name,
+@@ -274,9 +313,15 @@ func newHub(
+   enableInfrastructureEncryption,
+   enablePublicAccess,
+   enableNatGateway,
+-  '${safeStorageName(name)}-vnet-${location}',    // networkName, cSpell:ignore vnet
++  // Aya fork: empty values fall back to the upstream defaults so stock deployments are unchanged
++  empty(virtualNetworkName) ? '${safeStorageName(name)}-vnet-${location}' : virtualNetworkName,    // networkName, cSpell:ignore vnet
+   networkAddressPrefix,
+-  isTelemetryEnabled ?? true
++  isTelemetryEnabled ?? true,
++  empty(privateEndpointSubnetName) ? 'private-endpoint-subnet' : privateEndpointSubnetName,
++  empty(scriptSubnetName) ? 'script-subnet' : scriptSubnetName,
++  empty(dataExplorerSubnetName) ? 'dataExplorer-subnet' : dataExplorerSubnetName,
++  networkSecurityGroupId,
++  dataExplorerNetworkSecurityGroupId
+ )
+ 
+ //------------------------------------------------------------------------------
+diff --git a/src/templates/finops-hub/modules/hub.bicep b/src/templates/finops-hub/modules/hub.bicep
+index d829a0b..f3d2876 100644
+--- a/src/templates/finops-hub/modules/hub.bicep
++++ b/src/templates/finops-hub/modules/hub.bicep
+@@ -176,6 +176,25 @@ param enableNatGateway bool = false
+ @description('Optional. Address space for the workload. Minimum /26 subnet size is required for the workload. Default: "10.20.30.0/26".')
+ param virtualNetworkAddressPrefix string = '10.20.30.0/26'
+ 
++// Aya fork: network naming and bring-your-own NSG. Empty values keep the upstream defaults.
++@description('Optional. Name of the virtual network. Default: "<hubName>-vnet-<location>".')
++param virtualNetworkName string = ''
++
++@description('Optional. Name of the private endpoint subnet. Default: "private-endpoint-subnet".')
++param privateEndpointSubnetName string = ''
++
++@description('Optional. Name of the deployment script subnet. Default: "script-subnet".')
++param scriptSubnetName string = ''
++
++@description('Optional. Name of the Data Explorer subnet. Default: "dataExplorer-subnet".')
++param dataExplorerSubnetName string = ''
++
++@description('Optional. Resource ID of an existing NSG for the private endpoint and script subnets. When set, the template does not deploy its own NSG.')
++param networkSecurityGroupId string = ''
++
++@description('Optional. Resource ID of an existing NSG for the Data Explorer subnet. Defaults to networkSecurityGroupId.')
++param dataExplorerNetworkSecurityGroupId string = ''
++
+ @description('Optional. Enable telemetry to track anonymous module usage trends, monitor for bugs, and improve future releases.')
+ param enableDefaultTelemetry bool = true
+ 
+@@ -199,7 +218,13 @@ var hub = newHub(
+   enablePublicAccess,
+   enableNatGateway,
+   virtualNetworkAddressPrefix,
+-  enableDefaultTelemetry
++  enableDefaultTelemetry,
++  virtualNetworkName,
++  privateEndpointSubnetName,
++  scriptSubnetName,
++  dataExplorerSubnetName,
++  networkSecurityGroupId,
++  dataExplorerNetworkSecurityGroupId
+ )
+ 
+ var useFabric = !empty(fabricQueryUri)
+-- 
+2.43.0
+

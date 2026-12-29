@@ -165,6 +165,31 @@ param enableNatGateway bool = false
 @description('Optional. Address space for the workload. Minimum /26 subnet size is required for the workload. Default: "10.20.30.0/26".')
 param virtualNetworkAddressPrefix string = '10.20.30.0/26'
 
+// Aya fork: network naming and bring-your-own NSG. Empty values keep the upstream defaults.
+@description('Optional. Name of the virtual network to deploy or adopt. Must live in the hub resource group. Default: "<hubName>-vnet-<location>".')
+param virtualNetworkName string = ''
+
+@description('Optional. Name of the private endpoint subnet (/28). Default: "private-endpoint-subnet".')
+param privateEndpointSubnetName string = ''
+
+@description('Optional. Name of the deployment script subnet (/28, delegated to Microsoft.ContainerInstance/containerGroups). Default: "script-subnet".')
+param scriptSubnetName string = ''
+
+@description('Optional. Name of the Data Explorer subnet (/27). Default: "dataExplorer-subnet".')
+param dataExplorerSubnetName string = ''
+
+@description('Optional. Resource ID of an existing NSG to associate with the private endpoint and script subnets. When set, the template does not deploy its own NSG.')
+param networkSecurityGroupId string = ''
+
+@description('Optional. Resource ID of an existing NSG to associate with the Data Explorer subnet. Defaults to networkSecurityGroupId.')
+param dataExplorerNetworkSecurityGroupId string = ''
+
+@description('Optional. Resource ID of the resource group that holds central privatelink DNS zones (blob, dfs, file, queue, table, vaultcore). When set, the template uses those zones for private endpoint DNS and does not create or link zones of its own. The hub virtual network must already be linked to them.')
+param privateDnsZoneResourceGroupId string = ''
+
+@description('Optional. Adopt a pre-existing virtual network (named virtualNetworkName, with the three subnets and NSGs already configured) without modifying it. The template deploys no VNet, subnet, NSG or NAT Gateway resources. Default: false.')
+param useExistingVirtualNetwork bool = false
+
 
 //==============================================================================
 // Resources
@@ -200,6 +225,14 @@ module hub 'modules/hub.bicep' = {
     enablePublicAccess: enablePublicAccess
     enableNatGateway: enableNatGateway
     virtualNetworkAddressPrefix: virtualNetworkAddressPrefix
+    virtualNetworkName: virtualNetworkName
+    privateEndpointSubnetName: privateEndpointSubnetName
+    scriptSubnetName: scriptSubnetName
+    dataExplorerSubnetName: dataExplorerSubnetName
+    networkSecurityGroupId: networkSecurityGroupId
+    dataExplorerNetworkSecurityGroupId: dataExplorerNetworkSecurityGroupId
+    privateDnsZoneResourceGroupId: privateDnsZoneResourceGroupId
+    useExistingVirtualNetwork: useExistingVirtualNetwork
   }
 }
 

@@ -31,13 +31,25 @@ type IdNameObject = { id: string, name: string }
     file: 'Resource ID and name for the file storage DNS zone.'
     queue: 'Resource ID and name for the queue storage DNS zone.'
     table: 'Resource ID and name for the table storage DNS zone.'
+    keyVault: 'Resource ID and name for the Key Vault DNS zone.'
   }
+  externalDnsZones: 'Indicates the DNS zones are pre-existing in a central resource group; the template does not create or link them.'
+  existingNetwork: 'Indicates the virtual network, subnets and NSGs are pre-existing and managed elsewhere; the template does not create or modify them.'
   subnets: {
     dataExplorer: 'Resource ID of the subnet for the Data Explorer instance.'
     dataFactory: 'Resource ID of the subnet for Data Factory instances.'
     keyVault: 'Resource ID of the subnet for Key Vault instances.'
     scripts: 'Resource ID of the subnet for deployment script storage.'
     storage: 'Resource ID of the subnet for storage accounts.'
+  }
+  subnetNames: {
+    privateEndpoint: 'Name of the subnet that hosts private endpoints.'
+    scripts: 'Name of the subnet used by deployment script containers.'
+    dataExplorer: 'Name of the subnet reserved for the Data Explorer private endpoint.'
+  }
+  networkSecurityGroups: {
+    shared: 'Resource ID of an existing NSG for the private endpoint and script subnets. Empty to deploy the default NSG.'
+    dataExplorer: 'Resource ID of an existing NSG for the Data Explorer subnet. Empty to reuse the default NSG.'
   }
 })
 type HubRoutingProperties = {
@@ -50,13 +62,26 @@ type HubRoutingProperties = {
     file: IdNameObject
     queue: IdNameObject
     table: IdNameObject
+    keyVault: IdNameObject
   }
+  externalDnsZones: bool
+  existingNetwork: bool
   subnets: {
     dataExplorer: string
     dataFactory: string
     keyVault: string
     scripts: string
     storage: string
+  }
+  // Aya fork: configurable subnet names and bring-your-own NSGs
+  subnetNames: {
+    privateEndpoint: string
+    scripts: string
+    dataExplorer: string
+  }
+  networkSecurityGroups: {
+    shared: string
+    dataExplorer: string
   }
 }
 
@@ -177,7 +202,13 @@ func idName(name string, resourceType string) IdNameObject => {
 }
 
 // cSpell:ignore privatelink
-func dnsZoneIdName(type string) IdNameObject => idName('privatelink.${type}.${environment().suffixes.storage}', 'Microsoft.Network/privateDnsZones')
+// Aya fork: when a central DNS zone resource group is supplied, zone IDs point there instead of the hub resource group.
+func privateDnsZoneIdName(zoneName string, zoneScope string) IdNameObject => {
+  id: empty(zoneScope) ? resourceId('Microsoft.Network/privateDnsZones', zoneName) : '${zoneScope}/providers/Microsoft.Network/privateDnsZones/${zoneName}'
+  name: zoneName
+}
+func dnsZoneIdName(type string, zoneScope string) IdNameObject => privateDnsZoneIdName('privatelink.${type}.${environment().suffixes.storage}', zoneScope)
+func keyVaultDnsZoneIdName(zoneScope string) IdNameObject => privateDnsZoneIdName('privatelink${replace(environment().suffixes.keyvaultDns, 'vault', 'vaultcore')}', zoneScope)  // cSpell:ignore vaultcore
 
 //------------------------------------------------------------------------------
 // Hub config
@@ -200,6 +231,13 @@ func newHubInternal(
   networkName string,
   networkAddressPrefix string,
   isTelemetryEnabled bool,
+  privateEndpointSubnetName string,
+  scriptSubnetName string,
+  dataExplorerSubnetName string,
+  networkSecurityGroupId string,
+  dataExplorerNetworkSecurityGroupId string,
+  privateDnsZoneResourceGroupId string,
+  useExistingVirtualNetwork bool,
 ) HubProperties => {
   id: id
   name: name
@@ -227,18 +265,31 @@ func newHubInternal(
     networkName: enablePublicAccess ? '' : networkName
     scriptStorage: enablePublicAccess ? '' : '${take(safeStorageName(name), 16 - length(suffix))}script${suffix}'
     dnsZones: {
-      blob:  enablePublicAccess ? { id:'', name:'' } : dnsZoneIdName('blob')
-      dfs:   enablePublicAccess ? { id:'', name:'' } : dnsZoneIdName('dfs')
-      file:  enablePublicAccess ? { id:'', name:'' } : dnsZoneIdName('file')
-      queue: enablePublicAccess ? { id:'', name:'' } : dnsZoneIdName('queue')
-      table: enablePublicAccess ? { id:'', name:'' } : dnsZoneIdName('table')
+      blob:     enablePublicAccess ? { id:'', name:'' } : dnsZoneIdName('blob', privateDnsZoneResourceGroupId)
+      dfs:      enablePublicAccess ? { id:'', name:'' } : dnsZoneIdName('dfs', privateDnsZoneResourceGroupId)
+      file:     enablePublicAccess ? { id:'', name:'' } : dnsZoneIdName('file', privateDnsZoneResourceGroupId)
+      queue:    enablePublicAccess ? { id:'', name:'' } : dnsZoneIdName('queue', privateDnsZoneResourceGroupId)
+      table:    enablePublicAccess ? { id:'', name:'' } : dnsZoneIdName('table', privateDnsZoneResourceGroupId)
+      keyVault: enablePublicAccess ? { id:'', name:'' } : keyVaultDnsZoneIdName(privateDnsZoneResourceGroupId)
     }
+    // Aya fork: true when zones live in a central resource group and the template must not create or link them
+    externalDnsZones: !enablePublicAccess && !empty(privateDnsZoneResourceGroupId)
+    existingNetwork: !enablePublicAccess && useExistingVirtualNetwork
     subnets: {
-      dataExplorer: enablePublicAccess ? '' : resourceId('Microsoft.Network/virtualNetworks/subnets', networkName, 'dataExplorer-subnet')!
-      dataFactory:  enablePublicAccess ? '' : resourceId('Microsoft.Network/virtualNetworks/subnets', networkName, 'private-endpoint-subnet')!
-      keyVault:     enablePublicAccess ? '' : resourceId('Microsoft.Network/virtualNetworks/subnets', networkName, 'private-endpoint-subnet')!
-      scripts:      enablePublicAccess ? '' : resourceId('Microsoft.Network/virtualNetworks/subnets', networkName, 'script-subnet')!
-      storage:      enablePublicAccess ? '' : resourceId('Microsoft.Network/virtualNetworks/subnets', networkName, 'private-endpoint-subnet')!
+      dataExplorer: enablePublicAccess ? '' : resourceId('Microsoft.Network/virtualNetworks/subnets', networkName, dataExplorerSubnetName)!
+      dataFactory:  enablePublicAccess ? '' : resourceId('Microsoft.Network/virtualNetworks/subnets', networkName, privateEndpointSubnetName)!
+      keyVault:     enablePublicAccess ? '' : resourceId('Microsoft.Network/virtualNetworks/subnets', networkName, privateEndpointSubnetName)!
+      scripts:      enablePublicAccess ? '' : resourceId('Microsoft.Network/virtualNetworks/subnets', networkName, scriptSubnetName)!
+      storage:      enablePublicAccess ? '' : resourceId('Microsoft.Network/virtualNetworks/subnets', networkName, privateEndpointSubnetName)!
+    }
+    subnetNames: {
+      privateEndpoint: privateEndpointSubnetName
+      scripts: scriptSubnetName
+      dataExplorer: dataExplorerSubnetName
+    }
+    networkSecurityGroups: {
+      shared: enablePublicAccess ? '' : networkSecurityGroupId
+      dataExplorer: enablePublicAccess ? '' : dataExplorerNetworkSecurityGroupId
     }
   }
   core: {
@@ -261,6 +312,14 @@ func newHub(
   enableNatGateway bool,
   networkAddressPrefix string,
   isTelemetryEnabled bool,
+  virtualNetworkName string,
+  privateEndpointSubnetName string,
+  scriptSubnetName string,
+  dataExplorerSubnetName string,
+  networkSecurityGroupId string,
+  dataExplorerNetworkSecurityGroupId string,
+  privateDnsZoneResourceGroupId string,
+  useExistingVirtualNetwork bool,
 ) HubProperties => newHubInternal(
   '${resourceGroup().id}/providers/Microsoft.Cloud/hubs/${name}',  // id
   name,
@@ -274,9 +333,17 @@ func newHub(
   enableInfrastructureEncryption,
   enablePublicAccess,
   enableNatGateway,
-  '${safeStorageName(name)}-vnet-${location}',    // networkName, cSpell:ignore vnet
+  // Aya fork: empty values fall back to the upstream defaults so stock deployments are unchanged
+  empty(virtualNetworkName) ? '${safeStorageName(name)}-vnet-${location}' : virtualNetworkName,    // networkName, cSpell:ignore vnet
   networkAddressPrefix,
-  isTelemetryEnabled ?? true
+  isTelemetryEnabled ?? true,
+  empty(privateEndpointSubnetName) ? 'private-endpoint-subnet' : privateEndpointSubnetName,
+  empty(scriptSubnetName) ? 'script-subnet' : scriptSubnetName,
+  empty(dataExplorerSubnetName) ? 'dataExplorer-subnet' : dataExplorerSubnetName,
+  networkSecurityGroupId,
+  dataExplorerNetworkSecurityGroupId,
+  privateDnsZoneResourceGroupId,
+  useExistingVirtualNetwork
 )
 
 //------------------------------------------------------------------------------
